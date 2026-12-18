@@ -1,5 +1,5 @@
 use craft_quit::{CloseAnswer, CloseScope};
-use craft_ui::dialog::{DialogResult, UnsavedAnswer, UnsavedChangesDialog};
+use craft_ui::dialog::{DialogResult, HostedUnsavedChangesDialog, UnsavedAnswer, UnsavedChangesDialog};
 use craft_ui::shell::embed::CloseDecision;
 use gridcraft_engine::cmd::file::{SaveLosses, save_losses, xlsx_save_losses};
 
@@ -34,7 +34,7 @@ impl SheetApp {
         if !self.session.documents().iter().any(|d| d.is_dirty()) {
             return CloseDecision::Close;
         }
-        if self.framework_dialogs.is_open::<UnsavedChangesDialog>() {
+        if self.framework_dialogs.is_open::<HostedUnsavedChangesDialog>() {
             // Already asking about a workbook (File › Close): answering it now goes on to quit.
             self.promote_unsaved_to_quit();
         } else {
@@ -236,7 +236,7 @@ impl SheetApp {
             crate::macro_editor::request_close(self, true);
             return;
         }
-        if self.framework_dialogs.is_open::<UnsavedChangesDialog>() {
+        if self.framework_dialogs.is_open::<HostedUnsavedChangesDialog>() {
             // Already asking about a workbook (File › Close): answering it goes on to quit.
             self.promote_unsaved_to_quit();
             return;
@@ -266,9 +266,9 @@ impl SheetApp {
         let quitting = params.get("quit").and_then(Json::as_bool) == Some(true);
         let scope = if quitting { CloseScope::Quit } else { CloseScope::Close };
         self.unsaved_prompt = Some(UnsavedPrompt { doc, window: self.ui_window(), quitting });
-        self.framework_dialogs.open(UnsavedChangesDialog::new(scope, title).document_wording(true));
+        self.framework_dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, title)));
         // A replaced question leaves a Cancel result; it is not the new question's answer.
-        let _ = self.framework_dialogs.take::<UnsavedChangesDialog>();
+        let _ = self.framework_dialogs.take::<HostedUnsavedChangesDialog>();
     }
 
     fn promote_unsaved_to_quit(&mut self) {
@@ -278,10 +278,10 @@ impl SheetApp {
             prompt.quitting = true;
             let title =
                 self.session.documents().iter().find(|d| d.uid == prompt.doc).map(|d| d.display_title()).unwrap_or_else(|| "this workbook".into());
-            self.framework_dialogs.open(UnsavedChangesDialog::new(CloseScope::Quit, title).document_wording(true));
+            self.framework_dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Quit, title)));
             // The question it replaced left a Cancel as its result; it was not answered, and the
             // quit's question asks on.
-            let _ = self.framework_dialogs.take::<UnsavedChangesDialog>();
+            let _ = self.framework_dialogs.take::<HostedUnsavedChangesDialog>();
         }
     }
 
@@ -294,8 +294,8 @@ impl SheetApp {
         }
         let quitting = prompt.quitting;
         self.unsaved_prompt = None;
-        self.framework_dialogs.cancel::<UnsavedChangesDialog>(ctx);
-        let _ = self.framework_dialogs.take::<UnsavedChangesDialog>();
+        self.framework_dialogs.cancel::<HostedUnsavedChangesDialog>(ctx);
+        let _ = self.framework_dialogs.take::<HostedUnsavedChangesDialog>();
         if quitting {
             self.continue_quit(ctx);
         }
@@ -303,7 +303,7 @@ impl SheetApp {
 
     /// Reads the answer from an open [`UnsavedChangesDialog`] and continues closing or quitting.
     pub(crate) fn take_unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
-        let Some(result) = self.framework_dialogs.take::<UnsavedChangesDialog>() else {
+        let Some(result) = self.framework_dialogs.take::<HostedUnsavedChangesDialog>() else {
             return;
         };
         let Some(prompt) = self.unsaved_prompt.take() else {
@@ -334,7 +334,7 @@ impl SheetApp {
             let title = self.session.active().map(|d| d.display_title()).unwrap_or_default();
             let scope = if prompt.quitting { CloseScope::Quit } else { CloseScope::Close };
             self.unsaved_prompt = Some(prompt);
-            self.framework_dialogs.open(UnsavedChangesDialog::new(scope, title).document_wording(true));
+            self.framework_dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, title)));
         }
     }
 }

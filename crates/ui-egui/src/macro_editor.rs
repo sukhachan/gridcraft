@@ -1150,7 +1150,7 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
         let opening = ctx.data(|d| d.get_temp::<u64>(asked)).unwrap_or_default();
         let shown = egui::Area::new(asked.with(opening))
             .order(egui::Order::Foreground)
-            .show(ctx, |ui| UnsavedChangesDialog::new(scope, ed.draft.name.clone()).document_wording(true).show(ui));
+            .show(ctx, |ui| UnsavedChangesDialog::new(scope, ed.draft.name.clone()).show(ui));
         let answer = shown.inner.answer.map(|a| a.answer);
         if answer.is_some() {
             ctx.data_mut(|d| d.insert_temp(asked, opening + 1));
