@@ -3345,6 +3345,7 @@ dependencies = [
  "craft-host",
  "craft-keymap",
  "craft-print",
+ "craft-quit",
  "craft-theme",
  "craft-ui",
  "craft-update",
