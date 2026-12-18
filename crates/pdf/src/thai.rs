@@ -110,15 +110,15 @@ fn loaded_face(font: Font) -> Result<&'static Face, Error> {
     face(bold(font))?.ok_or_else(|| Error("Thai PDF export needs a Thai font (e.g. TH Sarabun New, Sarabun, Leelawadee UI, or Noto Sans Thai)".into()))
 }
 
-fn bundled_match(fonts: &[(&str, &'static [u8])], is_bold: bool) -> Option<&'static [u8]> {
+fn bundled_match(fonts: &[(&str, u32, &'static [u8])], is_bold: bool) -> Option<(u32, &'static [u8])> {
     fonts
         .iter()
-        .find(|(name, bytes)| if is_bold { name.ends_with(":Bold") || has_weight_axis(bytes, 0) } else { !name.ends_with(":Bold") })
-        .map(|&(_, bytes)| bytes)
+        .find(|(name, index, bytes)| if is_bold { name.ends_with(":Bold") || has_weight_axis(bytes, *index) } else { !name.ends_with(":Bold") })
+        .map(|&(_, index, bytes)| (index, bytes))
 }
 
-fn bundled_fallback<'a>(fonts: &[(&'a str, &'static [u8])], is_bold: bool) -> Option<(&'a str, &'static [u8])> {
-    fonts.iter().find(|(name, _)| is_bold || !name.ends_with(":Bold")).copied()
+fn bundled_fallback<'a>(fonts: &[(&'a str, u32, &'static [u8])], is_bold: bool) -> Option<(&'a str, u32, &'static [u8])> {
+    fonts.iter().find(|(name, _, _)| is_bold || !name.ends_with(":Bold")).copied()
 }
 
 fn has_weight_axis(bytes: &[u8], index: u32) -> bool {
@@ -165,11 +165,18 @@ fn system_font_dirs() -> Vec<std::path::PathBuf> {
 /// Official Thai and standard platform Thai font filenames in priority order.
 const REGULAR_CANDIDATES: &[&str] = &[
     "THSarabunNew.ttf",
+    "THSarabun.ttf",
     "Sarabun-Regular.ttf",
+    "CSPrakas.otf",
+    "Kanit-Regular.ttf",
     "NotoSansThai-Regular.ttf",
     "NotoSansThai.ttf",
     "NotoSansThai[wght].ttf",
     "LeelawUI.ttf",
+    "Leelawad.ttf",
+    "angsana.ttc",
+    "cordia.ttc",
+    "browalia.ttc",
     "tahoma.ttf",
     "Thonburi.ttc",
     "SukhumvitSet.ttc",
@@ -180,10 +187,14 @@ const REGULAR_CANDIDATES: &[&str] = &[
 const BOLD_CANDIDATES: &[&str] = &[
     "THSarabunNew Bold.ttf",
     "THSarabunNew-Bold.ttf",
+    "THSarabun Bold.ttf",
     "Sarabun-Bold.ttf",
+    "CSPrakasBold.otf",
+    "Kanit-Bold.ttf",
     "NotoSansThai-Bold.ttf",
     "NotoSansThai[wght].ttf",
     "LeelaUIb.ttf",
+    "Leelawdb.ttf",
     "tahomabd.ttf",
     "Garuda-Bold.ttf",
 ];
@@ -203,9 +214,9 @@ fn read_font_bytes(path: &std::path::Path) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(bytes))
 }
 
-fn find_face(bundled: &[(&str, &'static [u8])], dirs: &[std::path::PathBuf], is_bold: bool) -> Result<Option<Face>, Error> {
-    if let Some(bytes) = bundled_match(bundled, is_bold) {
-        return Face::new(Cow::Borrowed(bytes), 0, is_bold).map(Some);
+fn find_face(bundled: &[(&str, u32, &'static [u8])], dirs: &[std::path::PathBuf], is_bold: bool) -> Result<Option<Face>, Error> {
+    if let Some((index, bytes)) = bundled_match(bundled, is_bold) {
+        return Face::new(Cow::Borrowed(bytes), index, is_bold).map(Some);
     }
     let candidates = if is_bold { BOLD_CANDIDATES } else { REGULAR_CANDIDATES };
     for name in candidates {
@@ -222,9 +233,9 @@ fn find_face(bundled: &[(&str, &'static [u8])], dirs: &[std::path::PathBuf], is_
     }
     // If bold was requested and no dedicated bold Thai face exists, synthesize bold from regular.
     if is_bold {
-        if let Some((name, bytes)) = bundled_fallback(bundled, true) {
-            let mut face = Face::new(Cow::Borrowed(bytes), 0, true)?;
-            face.synthetic_bold = !name.ends_with(":Bold") && !has_weight_axis(bytes, 0);
+        if let Some((name, index, bytes)) = bundled_fallback(bundled, true) {
+            let mut face = Face::new(Cow::Borrowed(bytes), index, true)?;
+            face.synthetic_bold = !name.ends_with(":Bold") && !has_weight_axis(bytes, index);
             return Ok(Some(face));
         }
         for name in REGULAR_CANDIDATES {

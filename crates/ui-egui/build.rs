@@ -31,6 +31,73 @@ fn main() {
         println!("cargo::warning=writing {}: {e}", out.display());
     }
     emit_craft_fonts();
+    emit_extra_fonts();
+}
+
+/// Optional build-time extra font directory (`GRIDCRAFT_EXTRA_FONTS_DIR=<dir>`).
+///
+/// When unset, the table is empty and no font bytes are embedded. When set to a directory
+/// containing `.ttf`/`.otf`/`.ttc`/`.otc` files (e.g. permissively licensed Thai fonts such as
+/// Sarabun, Kanit, or Noto Sans Thai), each file is embedded into the binary for cross-platform
+/// rendering (Windows, macOS, Linux, and WASM) without committing font binaries to this repo.
+fn emit_extra_fonts() {
+    println!("cargo::rerun-if-env-changed=GRIDCRAFT_EXTRA_FONTS_DIR");
+    let mut src = String::from("pub static EXTRA_FONT_FILES: &[(&str, &[u8])] = &[\n");
+    if let Some(dir) = std::env::var_os("GRIDCRAFT_EXTRA_FONTS_DIR").map(std::path::PathBuf::from) {
+        println!("cargo::rerun-if-changed={}", dir.display());
+        match collect_extra_font_files(&dir) {
+            Ok(files) => {
+                for (label, path) in files {
+                    println!("cargo::rerun-if-changed={}", path.display());
+                    let _ = writeln!(src, "    ({label:?}, include_bytes!({path:?})),");
+                }
+            }
+            Err(e) => println!("cargo::warning=building without GRIDCRAFT_EXTRA_FONTS_DIR={}: {e}", dir.display()),
+        }
+    }
+    src.push_str("];\n");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("extra_fonts.rs");
+    if let Err(e) = std::fs::write(&out, src) {
+        println!("cargo::error=writing {}: {e}", out.display());
+    }
+}
+
+fn collect_extra_font_files(dir: &std::path::Path) -> Result<Vec<(String, std::path::PathBuf)>, String> {
+    let root = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut stack = vec![root.clone()];
+    let mut seen_dirs = std::collections::HashSet::new();
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    while let Some(cur) = stack.pop() {
+        let key = cur.canonicalize().unwrap_or_else(|_| cur.clone());
+        if !key.starts_with(&root) || !seen_dirs.insert(key) {
+            continue;
+        }
+        let entries = std::fs::read_dir(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let is_font = path
+                .extension()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc"));
+            if !is_font {
+                continue;
+            }
+            let Ok(real) = path.canonicalize() else { continue };
+            if !real.starts_with(&root) {
+                continue;
+            }
+            if std::fs::metadata(&real).is_ok_and(|m| m.len() <= 64 << 20) {
+                let rel = real.strip_prefix(&root).unwrap_or(&real).to_string_lossy().replace('\\', "/");
+                files.push((rel, real));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
 }
 
 /// The optional craft-fonts build input (<https://github.com/storytold/craft-fonts>, recipe from

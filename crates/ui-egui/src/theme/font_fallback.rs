@@ -268,14 +268,42 @@ fn script_fonts(win: &[&str], mac: &[&str], lin_files: &[&str], variable: &str) 
     v
 }
 
+/// The Windows per-user fonts folder (`%LOCALAPPDATA%\Microsoft\Windows\Fonts`), where Windows
+/// 10/11 installs user fonts such as `THSarabunNew.ttf`, `THSarabun.ttf`, and `CSPrakas.otf`.
+#[cfg(not(target_arch = "wasm32"))]
+fn windows_user_fonts() -> Option<String> {
+    std::env::var("LOCALAPPDATA").ok().filter(|s| !s.is_empty()).map(|l| format!("{l}\\Microsoft\\Windows\\Fonts"))
+}
+
 /// Official Thai national fonts (TH Sarabun New / Sarabun) and standard platform Thai faces.
-/// Windows ships Leelawadee UI and Tahoma/Microsoft Sans Serif; macOS has Thonburi and Sukhumvit;
-/// Linux usually has Noto Sans Thai or TLWG Garuda.
+/// Windows ships Leelawadee UI, Angsana/Browallia/Cordia, and Tahoma/Microsoft Sans Serif (plus
+/// per-user fonts under `%LOCALAPPDATA%\Microsoft\Windows\Fonts`); macOS has Thonburi and
+/// Sukhumvit; Linux usually has Noto Sans Thai or TLWG Garuda.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn thai() -> Vec<(String, u32)> {
-    script_fonts(
-        // Official Thai national fonts + Windows Thai faces (Leelawadee UI, Tahoma, Microsoft Sans Serif)
-        &["THSarabunNew.ttf", "Sarabun-Regular.ttf", "LeelawUI.ttf", "NotoSansThai-Regular.ttf", "tahoma.ttf", "micross.ttf"],
+    const WIN_THAI: &[&str] = &[
+        "THSarabunNew.ttf",
+        "THSarabun.ttf",
+        "Sarabun-Regular.ttf",
+        "CSPrakas.otf",
+        "Kanit-Regular.ttf",
+        "LeelawUI.ttf",
+        "Leelawad.ttf",
+        "angsana.ttc",
+        "cordia.ttc",
+        "browalia.ttc",
+        "NotoSansThai-Regular.ttf",
+        "tahoma.ttf",
+        "micross.ttf",
+    ];
+    let mut v: Vec<(String, u32)> = Vec::new();
+    if let Some(user_dir) = windows_user_fonts() {
+        for f in WIN_THAI {
+            v.push((format!("{user_dir}\\{f}"), 0));
+        }
+    }
+    v.extend(script_fonts(
+        WIN_THAI,
         &[
             "/Library/Fonts/THSarabunNew.ttf",
             "/Library/Fonts/Sarabun-Regular.ttf",
@@ -285,7 +313,8 @@ pub(super) fn thai() -> Vec<(String, u32)> {
         &["Sarabun-Regular.ttf", "THSarabunNew.ttf", "NotoSansThai-Regular.ttf", "tlwg/Garuda.ttf", "garuda/Garuda.ttf"],
         // Fedora ships the variable Noto Sans Thai; its default instance is Regular.
         "/usr/share/fonts/google-noto-vf/NotoSansThai[wght].ttf",
-    )
+    ));
+    v
 }
 
 /// Lao faces. Windows ships Leelawadee UI (and DokChampa on older versions); macOS has Lao Sangam
@@ -341,7 +370,12 @@ pub(super) fn arabic() -> Vec<(String, u32)> {
         "/usr/share/fonts/google-noto-vf/NotoSansArabic[wght].ttf",
     );
     for family in ["Noto Sans Arabic", "Noto Naskh Arabic", "Amiri"] {
-        v.extend(crate::fonts::faces_of(family).into_iter().map(|face| (face.path.to_string_lossy().into_owned(), face.index)));
+        v.extend(
+            crate::fonts::faces_of(family)
+                .into_iter()
+                .filter(|face| face.embedded.is_none())
+                .map(|face| (face.path.to_string_lossy().into_owned(), face.index)),
+        );
     }
     v
 }

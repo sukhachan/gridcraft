@@ -66,7 +66,7 @@ impl SheetApp {
             // A font-set change made last frame is active now.
             self.fonts_rebind = false;
             self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        } else if !defer_font_change && !self.prepared_fonts && fonts::scan_done() {
+        } else if !defer_font_change && !self.prepared_fonts && (fonts::scan_done() || fonts::has_embedded_fonts()) {
             self.rebind_workbook_fonts(ctx);
         }
     }

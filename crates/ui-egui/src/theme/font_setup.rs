@@ -619,10 +619,19 @@ fn bind_cell_fallback(fonts: &mut FontDefinitions, fallback: &[String]) {
     }
 }
 
-/// Appends the permitted craft-fonts faces to every family, preserving the leading system or
-/// bundled face's glyph shapes.
+/// Appends the permitted craft-fonts faces (and any build-time embedded Thai fallback face) to
+/// every family, preserving the leading system or bundled face's glyph shapes.
 fn append_craft_faces(fonts: &mut FontDefinitions) {
-    let craft = add_craft_fonts(fonts);
+    let mut craft = add_craft_fonts(fonts);
+    if let Some((key, bytes, index)) = crate::fonts::embedded_thai_fallback() {
+        if !fonts.font_data.contains_key(&key) {
+            let mut fd = FontData::from_static(bytes);
+            fd.index = index;
+            fd.tweak.set_baseline_fallback(true);
+            fonts.font_data.insert(key.clone(), Arc::new(fd));
+        }
+        craft.push(key);
+    }
     if craft.is_empty() {
         return;
     }

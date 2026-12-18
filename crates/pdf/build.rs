@@ -65,7 +65,7 @@ fn arabic_font_entries(dir: &std::path::Path) -> Result<String, String> {
         if !"العربية١٢٣".chars().all(|ch| font.charmap().map(ch).is_some()) {
             return Err(format!("{file} lacks Arabic glyphs"));
         }
-        let _ = writeln!(out, "    ({:?}, include_bytes!({:?})),", format!("craft:{family}:{style}"), path);
+        let _ = writeln!(out, "    ({:?}, 0u32, include_bytes!({:?})),", format!("craft:{family}:{style}"), path);
         has_regular |= *style != "Bold";
     }
     if out.is_empty() {
@@ -88,24 +88,103 @@ fn read_font_input(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String
     Ok(bytes)
 }
 
-/// Embed Thai fallback faces from the optional `CRAFT_FONTS_DIR` checkout when its manifest
-/// declares a `Thai` script entry. Absent Thai faces leave `THAI_FONTS` empty so system Thai
-/// fonts are used at runtime without breaking older `craft-fonts` checkouts.
+/// Embed Thai fallback faces from the optional `CRAFT_FONTS_DIR` checkout (when its manifest
+/// declares a `Thai` script entry) and/or `GRIDCRAFT_EXTRA_FONTS_DIR` (when set to a directory
+/// containing Thai-capable `.ttf`/`.otf`/`.ttc`/`.otc` files). Absent Thai faces leave
+/// `THAI_FONTS` empty so system Thai fonts are used at runtime without breaking older builds.
 fn thai_fonts() -> Result<(), String> {
     use std::path::PathBuf;
-    let entries = match std::env::var_os("CRAFT_FONTS_DIR").map(PathBuf::from) {
+    println!("cargo::rerun-if-env-changed=GRIDCRAFT_EXTRA_FONTS_DIR");
+    let mut entries = match std::env::var_os("CRAFT_FONTS_DIR").map(PathBuf::from) {
         Some(dir) => match thai_font_entries(&dir) {
             Ok(entries) => entries,
             Err(e) => {
-                println!("cargo::warning=building without bundled Thai PDF fonts: {e}");
+                println!("cargo::warning=building without bundled craft-fonts Thai PDF fonts: {e}");
                 String::new()
             }
         },
         None => String::new(),
     };
+    if let Some(dir) = std::env::var_os("GRIDCRAFT_EXTRA_FONTS_DIR").map(PathBuf::from) {
+        println!("cargo::rerun-if-changed={}", dir.display());
+        match extra_thai_font_entries(&dir) {
+            Ok(extra) => entries.push_str(&extra),
+            Err(e) => println!("cargo::warning=building without GRIDCRAFT_EXTRA_FONTS_DIR Thai PDF fonts: {e}"),
+        }
+    }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("thai_fonts.rs");
-    std::fs::write(&out, format!("pub(crate) static THAI_FONTS: &[(&str, &[u8])] = &[\n{entries}];\n"))
+    std::fs::write(&out, format!("pub(crate) static THAI_FONTS: &[(&str, u32, &[u8])] = &[\n{entries}];\n"))
         .map_err(|e| format!("writing {}: {e}", out.display()))
+}
+
+fn extra_thai_font_entries(dir: &std::path::Path) -> Result<String, String> {
+    use skrifa::{MetadataProvider, raw::FileRef, string::StringId};
+    let root = dir.canonicalize().map_err(|e| format!("extra fonts directory: {e}"))?;
+    let mut stack = vec![root.clone()];
+    let mut seen_dirs = std::collections::HashSet::new();
+    let mut paths = Vec::new();
+    while let Some(cur) = stack.pop() {
+        let key = cur.canonicalize().unwrap_or_else(|_| cur.clone());
+        if !key.starts_with(&root) || !seen_dirs.insert(key) {
+            continue;
+        }
+        let entries = std::fs::read_dir(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let is_font = path
+                .extension()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc"));
+            if !is_font {
+                continue;
+            }
+            let Ok(real) = path.canonicalize() else { continue };
+            if real.starts_with(&root) {
+                paths.push(real);
+            }
+        }
+    }
+    paths.sort();
+    let mut out = String::new();
+    for path in paths {
+        println!("cargo::rerun-if-changed={}", path.display());
+        let Ok(bytes) = read_font_input(&path, 64 << 20) else { continue };
+        let count = match FileRef::new(&bytes) {
+            Ok(FileRef::Font(_)) => 1,
+            Ok(FileRef::Collection(c)) => c.len(),
+            Err(_) => continue,
+        };
+        for index in 0..count {
+            let Ok(font) = skrifa::FontRef::from_index(&bytes, index) else { continue };
+            if !"กขคงจ่้๊๋ิีุู".chars().all(|ch| font.charmap().map(ch).is_some()) {
+                continue;
+            }
+            let family = font
+                .localized_strings(StringId::TYPOGRAPHIC_FAMILY_NAME)
+                .english_or_first()
+                .or_else(|| font.localized_strings(StringId::FAMILY_NAME).english_or_first())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "Thai".into());
+            let style = font
+                .localized_strings(StringId::TYPOGRAPHIC_SUBFAMILY_NAME)
+                .english_or_first()
+                .or_else(|| font.localized_strings(StringId::SUBFAMILY_NAME).english_or_first())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "Regular".into());
+            let lower = style.to_ascii_lowercase();
+            // Skip italic-only faces for the base Regular/Bold PDF Thai slots (PDF applies italic shear).
+            if lower.contains("italic") || lower.contains("oblique") {
+                continue;
+            }
+            let tag = if lower.contains("bold") || lower.contains("black") || lower.contains("heavy") { "Bold" } else { "Regular" };
+            let _ = writeln!(out, "    ({:?}, {index}u32, include_bytes!({:?})),", format!("extra:{family}:{tag}"), path);
+        }
+    }
+    Ok(out)
 }
 
 fn thai_font_entries(dir: &std::path::Path) -> Result<String, String> {
@@ -142,7 +221,7 @@ fn thai_font_entries(dir: &std::path::Path) -> Result<String, String> {
         if !"กขคงจ่้๊๋ิีุู๑๒๓".chars().all(|ch| font.charmap().map(ch).is_some()) {
             return Err(format!("{file} lacks Thai glyphs"));
         }
-        let _ = writeln!(out, "    ({:?}, include_bytes!({:?})),", format!("craft:{family}:{style}"), path);
+        let _ = writeln!(out, "    ({:?}, 0u32, include_bytes!({:?})),", format!("craft:{family}:{style}"), path);
     }
     Ok(out)
 }

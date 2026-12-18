@@ -14,6 +14,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+mod extra_fonts {
+    include!(concat!(env!("OUT_DIR"), "/extra_fonts.rs"));
+}
+
 /// A font file is skipped by the scan past this size: a catalog only needs each face's name, and a
 /// damaged or enormous file must not turn startup into a long read.
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,10 +42,9 @@ pub(crate) fn read_font(_path: &std::path::Path) -> Option<Vec<u8>> {
 }
 
 /// A face keeps at most this many family names, so a hostile `name` table can't grow the catalog.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_FAMILY_NAMES: usize = 16;
 
-/// One face of one installed font file.
+/// One face of one installed or build-time embedded font file.
 #[derive(Clone, Debug)]
 pub struct Face {
     /// Typographic family name, e.g. `"Segoe UI"` (the English one when the font has it): what the
@@ -51,7 +54,7 @@ pub struct Face {
     /// legacy family names (`"Malgun Gothic"`, `"맑은 고딕"`). A workbook may name the font by any of
     /// them: Korean Excel saves `맑은 고딕` (#1898).
     pub names: Vec<String>,
-    /// The file the face lives in.
+    /// The file the face lives in (or its relative label when `embedded` is `Some`).
     pub path: PathBuf,
     /// Face index within the file (collections hold several, e.g. a family's Regular and Bold).
     pub index: u32,
@@ -59,6 +62,9 @@ pub struct Face {
     pub weight: f32,
     /// Whether the style name reads as italic or oblique.
     pub italic: bool,
+    /// Static bytes for a build-time embedded font (`GRIDCRAFT_EXTRA_FONTS_DIR`), or `None` for an
+    /// on-disk system font.
+    pub embedded: Option<&'static [u8]>,
 }
 
 /// The font folders of the platform (the system's and the user's). Empty on wasm.
@@ -94,7 +100,6 @@ pub fn system_font_dirs() -> Vec<PathBuf> {
 }
 
 /// Weight implied by a style name (`"Bold"` → 700, `"Light"` → 300).
-#[cfg(not(target_arch = "wasm32"))]
 fn style_weight(style: &str) -> f32 {
     let s: String = style.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     const TABLE: &[(&str, f32)] = &[
@@ -123,7 +128,6 @@ impl Face {
 }
 
 /// Whether a style name reads as italic or oblique.
-#[cfg(not(target_arch = "wasm32"))]
 fn style_italic(style: &str) -> bool {
     let s: String = style.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     s.contains("italic") || s.contains("oblique")
@@ -131,7 +135,6 @@ fn style_italic(style: &str) -> bool {
 
 /// Every face in `data` as `(index, family, names, style)`, where `names` holds every family name
 /// (see [`Face::names`]). Damaged data yields nothing, never a panic.
-#[cfg(not(target_arch = "wasm32"))]
 fn file_faces(data: &[u8]) -> Vec<(u32, String, Vec<String>, String)> {
     use skrifa::raw::FileRef;
     use skrifa::{MetadataProvider, string::StringId};
@@ -192,7 +195,7 @@ pub fn scan_dirs(dirs: &[PathBuf]) -> Vec<Face> {
             }
             let Some(data) = read_font(&path) else { continue };
             for (index, family, names, style) in file_faces(&data) {
-                out.push(Face { family, names, path: path.clone(), index, weight: style_weight(&style), italic: style_italic(&style) });
+                out.push(Face { family, names, path: path.clone(), index, weight: style_weight(&style), italic: style_italic(&style), embedded: None });
             }
         }
     }
@@ -205,6 +208,59 @@ pub fn scan_dirs(_dirs: &[PathBuf]) -> Vec<Face> {
 }
 
 static CATALOG: OnceLock<Vec<Face>> = OnceLock::new();
+static EMBEDDED_CATALOG: OnceLock<Vec<Face>> = OnceLock::new();
+
+/// Catalog of build-time embedded fonts (`GRIDCRAFT_EXTRA_FONTS_DIR`), parsed once and available
+/// on every platform including WASM.
+pub fn embedded_catalog() -> &'static [Face] {
+    EMBEDDED_CATALOG.get_or_init(|| {
+        let mut out = Vec::new();
+        for &(label, bytes) in extra_fonts::EXTRA_FONT_FILES {
+            for (index, family, names, style) in file_faces(bytes) {
+                out.push(Face {
+                    family,
+                    names,
+                    path: PathBuf::from(label),
+                    index,
+                    weight: style_weight(&style),
+                    italic: style_italic(&style),
+                    embedded: Some(bytes),
+                });
+            }
+        }
+        out
+    })
+}
+
+/// Whether any extra fonts were embedded at build time via `GRIDCRAFT_EXTRA_FONTS_DIR`.
+pub fn has_embedded_fonts() -> bool {
+    !extra_fonts::EXTRA_FONT_FILES.is_empty()
+}
+
+/// First embedded face that covers Thai glyphs (preferring Regular upright), for cross-platform
+/// script fallback on systems without Thai fonts (including WASM).
+pub(crate) fn embedded_thai_fallback() -> Option<(String, &'static [u8], u32)> {
+    use skrifa::MetadataProvider;
+    let covers_thai = |bytes: &[u8], index: u32| {
+        skrifa::FontRef::from_index(bytes, index).is_ok_and(|font| "กขคงจ่้๊๋ิีุู".chars().all(|ch| font.charmap().map(ch).is_some()))
+    };
+    let cat = embedded_catalog();
+    let best = cat
+        .iter()
+        .find(|f| !f.italic && (f.weight - 400.0).abs() < 1.0 && f.embedded.is_some_and(|b| covers_thai(b, f.index)))
+        .or_else(|| cat.iter().find(|f| f.embedded.is_some_and(|b| covers_thai(b, f.index))))?;
+    let bytes = best.embedded?;
+    Some((format!("emb-thai:{}:{}", best.path.display(), best.index), bytes, best.index))
+}
+
+/// Combined catalog of currently available installed and embedded faces.
+fn available_faces() -> Vec<Face> {
+    let mut all: Vec<Face> = embedded_catalog().to_vec();
+    if let Some(sys) = catalog_now() {
+        all.extend(sys.iter().cloned());
+    }
+    all
+}
 
 /// The catalog of installed faces, scanned on first use. Blocks until the scan finishes.
 pub fn catalog() -> &'static [Face] {
@@ -236,10 +292,14 @@ pub fn scan_done() -> bool {
     CATALOG.get().is_some()
 }
 
-/// The faces of one installed family, by any of its names, regular-weight first (the order roles
-/// pick from).
+/// The faces of one installed or embedded family, by any of its names, regular-weight first (the
+/// order roles pick from).
 pub fn faces_of(family: &str) -> Vec<Face> {
-    catalog_now().map(|cat| faces_named(cat, family)).unwrap_or_default()
+    let all = available_faces();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    faces_named(&all, family)
 }
 
 /// The faces in `cat` that go by `wanted`. When two families claim one name the winner is fixed,
@@ -265,7 +325,11 @@ fn faces_named(cat: &[Face], wanted: &str) -> Vec<Face> {
 /// [`cell_family`](crate::theme::cell_family) looks up, so `맑은 고딕` binds as `맑은 고딕`, not as
 /// the catalog's `Malgun Gothic`.
 pub fn installed_among(names: &[String]) -> Vec<String> {
-    catalog_now().map(|cat| installed_in(cat, names)).unwrap_or_default()
+    let all = available_faces();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    installed_in(&all, names)
 }
 
 /// [`installed_among`] over a given catalog. Names dedupe exactly, not case-folded: a role key is
@@ -284,16 +348,18 @@ fn installed_in(cat: &[Face], names: &[String]) -> Vec<String> {
 }
 
 /// The font list a combo box shows: the standard [`crate::ribbon::FONTS`] names first (what Excel
-/// offers, and what we substitute), then every other installed family A–Z. Never blocks: until the
-/// background scan finishes it returns just the standard names.
+/// offers, and what we substitute), then every embedded and installed family A–Z. Never blocks:
+/// until the background scan finishes it returns the standard names plus any embedded families.
 pub fn families() -> Vec<String> {
     let mut out: Vec<String> = crate::ribbon::FONTS.iter().map(|s| s.to_string()).collect();
-    let Some(cat) = catalog_now() else { return out };
     let mut seen: HashSet<String> = out.iter().map(|s| s.to_lowercase()).collect();
-    let mut installed: Vec<String> = cat.iter().map(|f| f.family.clone()).collect();
-    installed.sort_by_key(|a| a.to_lowercase());
-    installed.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    for f in installed {
+    let mut extra: Vec<String> = embedded_catalog().iter().map(|f| f.family.clone()).collect();
+    if let Some(cat) = catalog_now() {
+        extra.extend(cat.iter().map(|f| f.family.clone()));
+    }
+    extra.sort_by_key(|a| a.to_lowercase());
+    extra.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    for f in extra {
         if seen.insert(f.to_lowercase()) {
             out.push(f);
         }
@@ -326,7 +392,8 @@ fn pick_face(faces: &[Face], bold: bool, italic: bool) -> Option<&Face> {
 /// A stable key for a face's font data, one per file and index: every name a family is bound under
 /// (`Malgun Gothic`, `맑은 고딕`) shares the data instead of loading the file again.
 fn face_key(face: &Face) -> String {
-    format!("fnt-src:{}:{}", face.path.display(), face.index)
+    let prefix = if face.embedded.is_some() { "fnt-emb" } else { "fnt-src" };
+    format!("{prefix}:{}:{}", face.path.display(), face.index)
 }
 
 /// Bind one installed family's faces into `fonts` under `family` (the name the workbook uses), one
@@ -356,8 +423,12 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
                 continue;
             }
             if !fonts.font_data.contains_key(&key) {
-                let Some(bytes) = read_font(&face.path) else { continue };
-                let mut fd = egui::FontData::from_owned(bytes);
+                let mut fd = if let Some(bytes) = face.embedded {
+                    egui::FontData::from_static(bytes)
+                } else {
+                    let Some(bytes) = read_font(&face.path) else { continue };
+                    egui::FontData::from_owned(bytes)
+                };
                 fd.index = face.index;
                 fonts.font_data.insert(key.clone(), std::sync::Arc::new(fd));
             }
@@ -515,7 +586,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("Ubuntu-Light.ttf");
         std::fs::write(&path, epaint_default_fonts::UBUNTU_LIGHT).expect("write");
-        let face = Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into()], path, index: 0, weight: 300.0, italic: false };
+        let face = Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into()], path, index: 0, weight: 300.0, italic: false, embedded: None };
 
         let mut fonts = egui::FontDefinitions::default();
         let bound = bind_faces(&mut fonts, "Ubuntu", std::slice::from_ref(&face));
@@ -541,7 +612,7 @@ mod tests {
         let face = |family: &str, file: &str, weight: f32, italic: bool| {
             let path = dir.join(file);
             std::fs::write(&path, epaint_default_fonts::UBUNTU_LIGHT).expect("write");
-            Face { family: family.into(), names: vec![family.into()], path, index: 0, weight, italic }
+            Face { family: family.into(), names: vec![family.into()], path, index: 0, weight, italic, embedded: None }
         };
         let mut fonts = egui::FontDefinitions::default();
         // Like Arial Black: one face, whatever its weight.
@@ -606,7 +677,7 @@ mod tests {
     const KO: u16 = 0x0412;
 
     fn face(family: &str, names: &[&str], path: &str, weight: f32) -> Face {
-        Face { family: family.into(), names: names.iter().map(|s| s.to_string()).collect(), path: path.into(), index: 0, weight, italic: false }
+        Face { family: family.into(), names: names.iter().map(|s| s.to_string()).collect(), path: path.into(), index: 0, weight, italic: false, embedded: None }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -693,7 +764,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("Ubuntu-Light.ttf");
         std::fs::write(&path, epaint_default_fonts::UBUNTU_LIGHT).expect("write");
-        let f = Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into(), "우분투".into()], path, index: 0, weight: 300.0, italic: false };
+        let f = Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into(), "우분투".into()], path, index: 0, weight: 300.0, italic: false, embedded: None };
 
         let mut fonts = egui::FontDefinitions::default();
         let before = fonts.font_data.len();
@@ -703,6 +774,28 @@ mod tests {
         assert!(bound.contains(&role_key("Ubuntu", true, true)));
         assert_eq!(fonts.font_data.len(), before + 1, "one file, loaded once");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embedded_faces_bind_from_static_bytes_without_disk_reads() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let f = Face {
+            family: "Embedded Ubuntu".into(),
+            names: vec!["Embedded Ubuntu".into()],
+            path: PathBuf::from("Ubuntu-Light.ttf"),
+            index: 0,
+            weight: 300.0,
+            italic: false,
+            embedded: Some(epaint_default_fonts::UBUNTU_LIGHT),
+        };
+        let mut fonts = egui::FontDefinitions::default();
+        let bound = bind_faces(&mut fonts, "Embedded Ubuntu", std::slice::from_ref(&f));
+        assert_eq!(bound.len(), 4);
+        assert!(fonts.font_data.contains_key("fnt-emb:Ubuntu-Light.ttf:0"));
+        for key in &bound {
+            let chain = fonts.families.get(&egui::FontFamily::Name(key.as_str().into())).expect("role family");
+            assert!(chain.iter().all(|k| fonts.font_data.contains_key(k)));
+        }
     }
 
     /// On a Windows machine with Malgun Gothic, the real file carries its Korean name.
