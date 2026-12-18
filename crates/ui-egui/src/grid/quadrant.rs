@@ -1,7 +1,7 @@
 use super::active_row::paint_active_row;
 use super::cell_paint::{
     Look, MergedArea, cell_job, cell_text_y, center_across_end, col32, display_text, galley_baseline_bounds, look, merged_edges, paint_border,
-    paint_cell_galley, paint_cf_icon, paint_worksheet_edge, painted_halign, rotated_text_pos, shrink_font, wrapped_cell_text_y,
+    paint_cell_galley, paint_cf_icon, paint_worksheet_edge, painted_halign, prepare_wrapped_thai, rotated_text_pos, shrink_font, wrapped_cell_text_y,
 };
 use super::geo::Geo;
 use super::tables::{filter_button_rect, paint_filter_button};
@@ -457,7 +457,8 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     // Rotated text wraps along its own direction (below), not across the column width.
     if !rotated && can_wrap && (st.align.wrap || st.align.h == HAlign::Justify) {
         let wrap_w = (rect.width() - 2.0 * pad - indent).max(4.0);
-        let mut job = cell_job(text.clone(), font.clone(), color, wrap_w, slant);
+        let wrapped = prepare_wrapped_thai(p, &text, &font, wrap_w);
+        let mut job = cell_job(wrapped, font.clone(), color, wrap_w, slant);
         job.direction = direction;
         job.halign_min_is_start = false;
         job.halign = match painted_halign(halign, geo.rtl) {
@@ -587,7 +588,9 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
         let angle = -(st.align.rotation as f32).to_radians();
         // Upright (±90°) wrapped text wraps to the row height: lines then stack across the column.
         let galley = if can_wrap && st.align.wrap && st.align.rotation.abs() == 90 {
-            let mut job = cell_job(text.clone(), font.clone(), color, (rect.height() - 2.0 * pad).max(4.0), slant);
+            let wrap_h = (rect.height() - 2.0 * pad).max(4.0);
+            let wrapped = prepare_wrapped_thai(p, &text, &font, wrap_h);
+            let mut job = cell_job(wrapped, font.clone(), color, wrap_h, slant);
             job.direction = direction;
             p.layout_job(job)
         } else {

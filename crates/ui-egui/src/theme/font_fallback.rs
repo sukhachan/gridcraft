@@ -36,8 +36,8 @@ pub(super) fn load_faces(fonts: &mut FontDefinitions, faces: Vec<(&'static str, 
                 break; // a face loaded for an earlier script already covers this one
             }
             if let Some(mut fd) = try_load(&[(path.as_str(), *index)]) {
-                // CJK text shares the Latin baseline; symbols and emoji keep box centering.
-                fd.tweak.set_baseline_fallback(key.starts_with("sys-cjk-"));
+                // CJK and Thai text share the Latin baseline; symbols and emoji keep box centering.
+                fd.tweak.set_baseline_fallback(key.starts_with("sys-cjk-") || key == "sys-thai");
                 fonts.font_data.insert(key.to_string(), Arc::new(fd));
                 keys.push(key.to_string());
                 loaded.push(path.clone());
@@ -268,14 +268,21 @@ fn script_fonts(win: &[&str], mac: &[&str], lin_files: &[&str], variable: &str) 
     v
 }
 
-/// macOS has Thonburi; Linux usually has Noto Sans Thai or Garuda.
+/// Official Thai national fonts (TH Sarabun New / Sarabun) and standard platform Thai faces.
+/// Windows ships Leelawadee UI and Tahoma/Microsoft Sans Serif; macOS has Thonburi and Sukhumvit;
+/// Linux usually has Noto Sans Thai or TLWG Garuda.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn thai() -> Vec<(String, u32)> {
     script_fonts(
-        // Leelawadee UI, Tahoma, Microsoft Sans Serif
-        &["LeelawUI.ttf", "tahoma.ttf", "micross.ttf"],
-        &["/System/Library/Fonts/Supplemental/Thonburi.ttc", "/System/Library/Fonts/SukhumvitSet.ttc"],
-        &["NotoSansThai-Regular.ttf", "tlwg/Garuda.ttf", "garuda/Garuda.ttf"],
+        // Official Thai national fonts + Windows Thai faces (Leelawadee UI, Tahoma, Microsoft Sans Serif)
+        &["THSarabunNew.ttf", "Sarabun-Regular.ttf", "LeelawUI.ttf", "NotoSansThai-Regular.ttf", "tahoma.ttf", "micross.ttf"],
+        &[
+            "/Library/Fonts/THSarabunNew.ttf",
+            "/Library/Fonts/Sarabun-Regular.ttf",
+            "/System/Library/Fonts/Supplemental/Thonburi.ttc",
+            "/System/Library/Fonts/SukhumvitSet.ttc",
+        ],
+        &["Sarabun-Regular.ttf", "THSarabunNew.ttf", "NotoSansThai-Regular.ttf", "tlwg/Garuda.ttf", "garuda/Garuda.ttf"],
         // Fedora ships the variable Noto Sans Thai; its default instance is Regular.
         "/usr/share/fonts/google-noto-vf/NotoSansThai[wght].ttf",
     )

@@ -21,6 +21,7 @@
 mod arabic;
 mod metrics;
 mod symbol;
+mod thai;
 
 pub use symbol::{symbol_code, symbol_width};
 
@@ -267,7 +268,7 @@ impl Font {
 /// not reordered right to left and holding no bidi controls. A prefix's width is then a running sum.
 pub fn width_is_char_sum(font: Font, text: &str, direction: TextDirection) -> bool {
     let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
-    !arabic::shaped(font, text) && arabic::is_logical_order(text, direction)
+    !arabic::shaped(font, text) && !thai::shaped(font, text) && arabic::is_logical_order(text, direction)
 }
 
 /// Width of `text` in points when set in `font` at `size` points.
@@ -282,6 +283,9 @@ pub fn text_width_with_direction(font: Font, size: f32, text: &str, direction: T
     let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
     if arabic::shaped(font, text) {
         return arabic::layout(font, text, direction).map(|layout| layout.width * size / 1000.0).unwrap_or(0.0);
+    }
+    if thai::shaped(font, text) {
+        return thai::layout(font, text).map(|layout| layout.width * size / 1000.0).unwrap_or(0.0);
     }
     // u64: a u32 sum overflows for ~8 million characters.
     let Ok(visual) = arabic::latin_visual(text, direction) else { return 0.0 };
@@ -632,8 +636,10 @@ pub struct Page {
     refused: u32,
     links: Vec<LinkAnnotation>,
     arabic: arabic::Subset,
+    thai: thai::Subset,
     error: Option<Error>,
     missing_arabic_font: bool,
+    missing_thai_font: bool,
 }
 
 /// Most bytes of content per page before further drawing is dropped (keeps hostile inputs from
@@ -922,16 +928,25 @@ impl Page {
 
     /// Arabic ink extents with an explicit paragraph base direction.
     pub fn text_vertical_extents_with_direction(&mut self, font: Font, size: f32, text: &str, direction: TextDirection) -> Option<(f32, f32)> {
-        if !arabic::shaped(font, text) {
-            return None;
+        if arabic::shaped(font, text) {
+            return match arabic::vertical_extents(font, text, direction) {
+                Ok((ascent, descent)) => Some((ascent * size / 1000.0, descent * size / 1000.0)),
+                Err(error) => {
+                    self.error.get_or_insert(error);
+                    None
+                }
+            };
         }
-        match arabic::vertical_extents(font, text, direction) {
-            Ok((ascent, descent)) => Some((ascent * size / 1000.0, descent * size / 1000.0)),
-            Err(error) => {
-                self.error.get_or_insert(error);
-                None
-            }
+        if thai::shaped(font, text) {
+            return match thai::vertical_extents(font, text) {
+                Ok((ascent, descent)) => Some((ascent * size / 1000.0, descent * size / 1000.0)),
+                Err(error) => {
+                    self.error.get_or_insert(error);
+                    None
+                }
+            };
         }
+        None
     }
 
     /// Text with its baseline starting at `(x, y)`.
@@ -965,9 +980,40 @@ impl Page {
         self.missing_arabic_font |= shaping == arabic::Shaping::NoFont;
         if shaping == arabic::Shaping::Shaped {
             self.shaped_text(&matrix, size, font, color, text, direction);
+            return;
+        }
+        let thai_shaping = thai::shaping(font, text);
+        self.missing_thai_font |= thai_shaping == thai::Shaping::NoFont;
+        if thai_shaping == thai::Shaping::Shaped {
+            self.shaped_thai_text(&matrix, size, font, color, text);
         } else {
             self.standard_text(&matrix, size, font, color, text, direction);
         }
+    }
+
+    fn shaped_thai_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str) {
+        if self.saved.len() >= MAX_SAVE_DEPTH {
+            return;
+        }
+        let body = match self.thai.text(font, text, size) {
+            Ok(body) => body,
+            Err(error) => {
+                self.error.get_or_insert(error);
+                return;
+            }
+        };
+        let ext = self.thai.uses_ext.get(font.index()).copied().unwrap_or(false).then_some(EXT_FONT + font.index());
+        for slot in [Some(font.index()), self.thai.uses_cid.then_some(CID_FONT), ext].into_iter().flatten() {
+            if let Some(f) = self.fonts.get_mut(slot) {
+                *f = true;
+            }
+        }
+        let mut s = format!("q\n{matrix} cm\n");
+        push_rgb(&mut s, color, false);
+        s.push(' ');
+        push_rgb(&mut s, color, true);
+        let _ = write!(s, "\n{body}\nQ");
+        self.text_op(&s);
     }
 
     fn shaped_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
@@ -1198,8 +1244,10 @@ impl PdfDoc {
             saved: Vec::new(),
             refused: 0,
             arabic: arabic::Subset::default(),
+            thai: thai::Subset::default(),
             error: None,
             missing_arabic_font: false,
+            missing_thai_font: false,
         });
         let i = self.pages.len() - 1;
         &mut self.pages[i]
@@ -1249,6 +1297,11 @@ impl PdfDoc {
     /// because no Arabic face was found for its weight.
     pub fn missing_arabic_font(&self) -> bool {
         self.pages.iter().any(|page| page.missing_arabic_font)
+    }
+
+    /// Whether some Thai text was set in the standard and CID fonts because no Thai face was found.
+    pub fn missing_thai_font(&self) -> bool {
+        self.pages.iter().any(|page| page.missing_thai_font)
     }
 
     /// Serializes the document. A document without pages gets one blank Letter page.
@@ -1337,7 +1390,8 @@ impl PdfDoc {
         let mut written: HashMap<u64, Vec<(usize, usize, u32)>> = HashMap::new();
         for (pi, ((page, content), links)) in self.pages.iter().zip(contents).zip(page_links).enumerate() {
             let arabic_fonts = page.arabic.write_objects(&mut next, &mut out)?;
-            let page_fonts = format!("{font_dict}{arabic_fonts}");
+            let thai_fonts = page.thai.write_objects(&mut next, &mut out)?;
+            let page_fonts = format!("{font_dict}{arabic_fonts}{thai_fonts}");
             let mut xobjects = String::new();
             for (k, img) in page.images.iter().enumerate() {
                 let known = written.get(&img.hash).and_then(|c| {

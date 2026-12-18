@@ -27,7 +27,10 @@ pub(super) fn wrap_lines(text: &str, font: Font, size: f32, width: f32, directio
     let mut out = Vec::new();
     for para in text.split('\n') {
         let direction = direction.resolve(para);
-        if gridcraft_pdf::width_is_char_sum(font, para, direction) {
+        if crate::thai::contains_thai(para) {
+            let fits = |s: &str| gridcraft_pdf::text_width_with_direction(font, size, s, direction) <= width;
+            wrap_thai_paragraph(para, &fits, direction, &mut out);
+        } else if gridcraft_pdf::width_is_char_sum(font, para, direction) {
             wrap_summed_paragraph(para, font, size, width, direction, &mut out);
         } else {
             let fits = |s: &str| gridcraft_pdf::text_width_with_direction(font, size, s, direction) <= width;
@@ -38,6 +41,66 @@ pub(super) fn wrap_lines(text: &str, font: Font, size: f32, width: f32, directio
         }
     }
     out
+}
+
+/// Wraps a paragraph containing Thai at Thai dictionary/TCC word boundaries and typographic
+/// punctuation attachment boundaries (`crate::thai::break_tokens`), preventing torn words,
+/// detached vowels/tone marks, and orphaned punctuation/symbols at line boundaries.
+fn wrap_thai_paragraph(para: &str, fits: &impl Fn(&str) -> bool, direction: TextDirection, out: &mut Vec<TextLine>) {
+    let normalized = crate::thai::normalize_thai_order(para);
+    let tokens = crate::thai::break_tokens(&normalized);
+    if tokens.is_empty() {
+        out.push(TextLine { text: String::new(), direction });
+        return;
+    }
+    let mut line = String::new();
+    for tok in tokens {
+        if !line.is_empty() {
+            let candidate = format!("{line}{tok}");
+            // Trailing spaces on a line don't need to force a wrap if the trimmed line fits.
+            let check = candidate.trim_end_matches(' ');
+            if fits(check) {
+                line = candidate;
+                continue;
+            }
+            out.push(TextLine { text: line.trim_end_matches(' ').to_string(), direction });
+            line.clear();
+        }
+        let tok_trimmed = tok.trim_end_matches(' ');
+        if fits(tok_trimmed) {
+            line.push_str(tok);
+        } else {
+            line = break_thai_token(tok, fits, direction, out);
+        }
+        if out.len() > MAX_WRAP_LINES {
+            return;
+        }
+    }
+    out.push(TextLine { text: line.trim_end_matches(' ').to_string(), direction });
+}
+
+/// Breaks an over-long token that contains Thai at indivisible TCC boundaries so a leading vowel,
+/// above/below vowel, or tone mark is never separated from its consonant.
+fn break_thai_token(tok: &str, fits: &impl Fn(&str) -> bool, direction: TextDirection, out: &mut Vec<TextLine>) -> String {
+    let bounds = crate::thai::tcc_boundaries(tok);
+    if bounds.len() <= 2 {
+        return break_measured_word(tok, fits, direction, out);
+    }
+    let mut piece = String::new();
+    for window in bounds.windows(2) {
+        let Some(cluster) = tok.get(window[0]..window[1]) else { continue };
+        if !piece.is_empty() {
+            let candidate = format!("{piece}{cluster}");
+            if !fits(&candidate) {
+                out.push(TextLine { text: std::mem::take(&mut piece), direction });
+                if out.len() > MAX_WRAP_LINES {
+                    return cluster.to_string();
+                }
+            }
+        }
+        piece.push_str(cluster);
+    }
+    piece
 }
 
 fn wrap_summed_paragraph(para: &str, font: Font, size: f32, width: f32, direction: TextDirection, out: &mut Vec<TextLine>) {

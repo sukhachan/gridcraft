@@ -7,9 +7,38 @@ use gridcraft_core::date::{DateTime, MONTHS, WEEKDAYS, days_from_civil, days_in_
 pub(crate) enum Calendar {
     #[default]
     Gregorian,
-    /// The tabular (arithmetic) Islamic calendar.
+    /// The tabular (arithmetic) Islamic calendar (`B2`).
     Hijri,
+    /// Gregorian years with Thai month and weekday names (`[$-th-TH]`, `[$-41E]`).
+    ThaiGregorian,
+    /// Thai Buddhist Era calendar (CE + 543) with Thai month and weekday names (`[$-th-TH,1041]`, `[$-107041E]`).
+    ThaiBuddhist,
 }
+
+/// Thai full month names (`mmmm`), January first.
+const THAI_MONTHS: [&str; 12] = [
+    "มกราคม",
+    "กุมภาพันธ์",
+    "มีนาคม",
+    "เมษายน",
+    "พฤษภาคม",
+    "มิถุนายน",
+    "กรกฎาคม",
+    "สิงหาคม",
+    "กันยายน",
+    "ตุลาคม",
+    "พฤศจิกายน",
+    "ธันวาคม",
+];
+
+/// Thai abbreviated month names (`mmm`), January first.
+const THAI_MONTHS_SHORT: [&str; 12] = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+
+/// Thai full weekday names (`dddd`), Sunday first.
+const THAI_WEEKDAYS: [&str; 7] = ["วันอาทิตย์", "วันจันทร์", "วันอังคาร", "วันพุธ", "วันพฤหัสบดี", "วันศุกร์", "วันเสาร์"];
+
+/// Thai abbreviated weekday names (`ddd`), Sunday first.
+const THAI_WEEKDAYS_SHORT: [&str; 7] = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."];
 
 /// Arabic names of the Hijri months, Muharram first. Two-word names are joined by a no-break
 /// space (U+00A0), as Excel writes them.
@@ -54,6 +83,8 @@ impl Calendar {
         match self {
             Calendar::Hijri => hijri_date(dt),
             Calendar::Gregorian => Some(gregorian_date(dt)),
+            Calendar::ThaiGregorian => Some(thai_date(dt, false)),
+            Calendar::ThaiBuddhist => Some(thai_date(dt, true)),
         }
     }
 }
@@ -69,6 +100,20 @@ fn gregorian_date(dt: &DateTime) -> CalendarDate {
         month_short: month_name.get(..3).unwrap_or(month_name),
         day_name,
         day_short: day_name.get(..3).unwrap_or(day_name),
+    }
+}
+
+fn thai_date(dt: &DateTime, buddhist_year: bool) -> CalendarDate {
+    let mi = (dt.month as usize).wrapping_sub(1);
+    let di = dt.weekday as usize;
+    CalendarDate {
+        year: i64::from(dt.year) + if buddhist_year { 543 } else { 0 },
+        month: dt.month,
+        day: dt.day,
+        month_name: THAI_MONTHS.get(mi).copied().unwrap_or(""),
+        month_short: THAI_MONTHS_SHORT.get(mi).copied().unwrap_or(""),
+        day_name: THAI_WEEKDAYS.get(di).copied().unwrap_or(""),
+        day_short: THAI_WEEKDAYS_SHORT.get(di).copied().unwrap_or(""),
     }
 }
 

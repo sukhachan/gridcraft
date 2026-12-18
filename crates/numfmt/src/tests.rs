@@ -1320,3 +1320,18 @@ fn round_as_displayed_matches_excel() {
     assert_eq!(r("0", f64::MAX), f64::MAX);
     assert_eq!(r("0.0E+0", f64::MIN_POSITIVE), 2.2e-308);
 }
+
+#[test]
+fn thai_locale_and_buddhist_era_dates() {
+    // Monday 19 October 2026 (BE 2569) = serial 46314.
+    assert_eq!(f("dd/mm/bbbb", 46314.0), "19/10/2569");
+    assert_eq!(f("dd/mm/bb", 46314.0), "19/10/69");
+    assert_eq!(f("[$-th-TH,1041]dddd, d mmmm yyyy", 46314.0), "วันจันทร์, 19 ตุลาคม 2569");
+    assert_eq!(f("[$-107041E]d mmm yyyy", 46314.0), "19 ต.ค. 2569");
+    assert_eq!(f("[$-th-TH]d mmmm bbbb", 46314.0), "19 ตุลาคม 2569");
+    assert_eq!(f("[$-41E]ddd d mmm yyyy", 46314.0), "จ. 19 ต.ค. 2026");
+    assert_eq!(
+        text_function(&Value::Number(46314.0), "[$-th-TH,1041]dddd, d mmmm yyyy", S),
+        Ok("วันจันทร์, 19 ตุลาคม 2569".to_string())
+    );
+}

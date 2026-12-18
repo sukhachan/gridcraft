@@ -230,9 +230,70 @@ pub(super) fn merged_edges(wb: &Workbook, si: usize, sh: &Sheet, geo: &Geo, area
     out
 }
 
+/// Prepares Thai text for display and wrapping in `egui`:
+/// - Normalizes malformed Thai combining-mark order (fixing floating tone marks).
+/// - When `wrap_w` is finite, breaks Thai paragraphs at Thai dictionary/TCC word boundaries and
+///   typographic punctuation boundaries so words are never torn mid-word and punctuation/marks
+///   never strand at line boundaries.
+pub(super) fn prepare_wrapped_thai(p: &Painter, text: &str, font: &FontId, wrap_w: f32) -> String {
+    if !gridcraft_engine::thai::contains_thai(text) {
+        return text.to_string();
+    }
+    let normalized = gridcraft_engine::thai::normalize_thai_order(text);
+    if !wrap_w.is_finite() {
+        return normalized;
+    }
+    let fits = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), Color32::PLACEHOLDER).size().x <= wrap_w;
+    let mut lines: Vec<String> = Vec::new();
+    for para in normalized.split('\n') {
+        let tokens = gridcraft_engine::thai::break_tokens(para);
+        if tokens.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut line = String::new();
+        for tok in tokens {
+            if !line.is_empty() {
+                let candidate = format!("{line}{tok}");
+                if fits(candidate.trim_end_matches(' ')) {
+                    line = candidate;
+                    continue;
+                }
+                lines.push(line.trim_end_matches(' ').to_string());
+                line.clear();
+            }
+            if fits(tok.trim_end_matches(' ')) {
+                line.push_str(tok);
+            } else {
+                line = break_thai_token_ui(tok, &fits, &mut lines);
+            }
+        }
+        lines.push(line.trim_end_matches(' ').to_string());
+    }
+    lines.join("\n")
+}
+
+/// Breaks an over-long Thai token at indivisible TCC boundaries for narrow UI cells.
+fn break_thai_token_ui(tok: &str, fits: &impl Fn(&str) -> bool, lines: &mut Vec<String>) -> String {
+    let bounds = gridcraft_engine::thai::tcc_boundaries(tok);
+    if bounds.len() <= 2 {
+        return tok.to_string();
+    }
+    let mut piece = String::new();
+    for window in bounds.windows(2) {
+        let Some(cluster) = tok.get(window[0]..window[1]) else { continue };
+        if !piece.is_empty() && !fits(&format!("{piece}{cluster}")) {
+            lines.push(std::mem::take(&mut piece));
+        }
+        piece.push_str(cluster);
+    }
+    piece
+}
+
 /// One cell's text as a layout job, wrapped at `wrap` (`f32::INFINITY`: one line). `slant` draws it
 /// oblique, for an italic cell whose font has no italic face (see [`crate::fonts::is_slanted`]).
 pub(super) fn cell_job(text: String, font: FontId, color: Color32, wrap: f32, slant: bool) -> egui::text::LayoutJob {
+    let text = if gridcraft_engine::thai::contains_thai(&text) { gridcraft_engine::thai::normalize_thai_order(&text) } else { text };
     let mut job = egui::text::LayoutJob::simple(text, font, color, wrap);
     for section in &mut job.sections {
         section.format.italics = slant;

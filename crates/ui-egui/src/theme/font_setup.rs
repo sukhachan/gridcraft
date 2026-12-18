@@ -22,7 +22,7 @@ impl CraftFont {
         data.tweak.set_baseline_fallback(
             self.scripts
                 .iter()
-                .any(|script| matches!(*script, "Hani" | "Hans" | "Hant" | "Jpan" | "Hira" | "Kana" | "Hrkt" | "Hang" | "Kore" | "Bopo")),
+                .any(|script| matches!(*script, "Hani" | "Hans" | "Hant" | "Jpan" | "Hira" | "Kana" | "Hrkt" | "Hang" | "Kore" | "Bopo" | "Thai")),
         );
         data
     }

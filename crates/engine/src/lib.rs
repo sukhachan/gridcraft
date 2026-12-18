@@ -27,6 +27,7 @@ pub mod record;
 pub mod sample;
 pub mod selection;
 pub mod tables;
+pub mod thai;
 pub mod windows;
 
 use std::collections::HashMap;

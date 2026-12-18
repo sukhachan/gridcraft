@@ -9,6 +9,8 @@ const MAX_SECTIONS: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DatePart {
     Year(u8),
+    /// Thai Buddhist Era year (`bb`, `bbbb` = CE + 543).
+    BuddhistYear(u8),
     Month(u8),
     Minute(u8),
     Day(u8),
@@ -31,7 +33,7 @@ impl DatePart {
     }
 
     pub(crate) fn is_calendar(self) -> bool {
-        matches!(self, DatePart::Year(_) | DatePart::Month(_) | DatePart::Day(_))
+        matches!(self, DatePart::Year(_) | DatePart::BuddhistYear(_) | DatePart::Month(_) | DatePart::Day(_))
     }
 }
 
@@ -332,6 +334,11 @@ fn tokenize(src: &str) -> Raw {
                 raw.invalid = true;
                 push_lit(toks, c.encode_utf8(&mut [0; 4]));
             }
+            // Buddhist Era year tokens (`bb`, `bbbb`, any case) when not a `B1`/`B2` digit prefix.
+            'B' | 'b' if cs.get(i + 1).is_some_and(|d| matches!(d, 'B' | 'b')) => {
+                i += consume_buddhist_year(&cs, i, toks);
+                continue;
+            }
             '"' => {
                 let mut s = String::new();
                 i += 1;
@@ -378,7 +385,7 @@ fn tokenize(src: &str) -> Raw {
                 let close = if last_close.is_some_and(|l| l > i) { cs.get(i + 1..).and_then(|r| r.iter().position(|&d| d == ']')) } else { None };
                 if let Some(p) = close {
                     let content: String = cs.get(i + 1..i + 1 + p).unwrap_or(&[]).iter().collect();
-                    bracket(&mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency), &content);
+                    bracket(&mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency, &mut raw.calendar), &content);
                     i += p + 2;
                 } else {
                     push_lit(toks, "[");
@@ -468,10 +475,26 @@ struct RawParts<'a> {
     color: &'a mut Option<FormatColor>,
     cond: &'a mut Option<Cond>,
     currency: &'a mut bool,
+    calendar: &'a mut Calendar,
 }
 
-fn raw_parts<'a>(toks: &'a mut Vec<Tok>, color: &'a mut Option<FormatColor>, cond: &'a mut Option<Cond>, currency: &'a mut bool) -> RawParts<'a> {
-    RawParts { toks, color, cond, currency }
+fn consume_buddhist_year(cs: &[char], i: usize, toks: &mut Vec<Tok>) -> usize {
+    let mut n = 0usize;
+    while cs.get(i + n).is_some_and(|d| matches!(d, 'B' | 'b')) {
+        n += 1;
+    }
+    toks.push(Tok::Date(DatePart::BuddhistYear(n.min(255) as u8)));
+    n
+}
+
+fn raw_parts<'a>(
+    toks: &'a mut Vec<Tok>,
+    color: &'a mut Option<FormatColor>,
+    cond: &'a mut Option<Cond>,
+    currency: &'a mut bool,
+    calendar: &'a mut Calendar,
+) -> RawParts<'a> {
+    RawParts { toks, color, cond, currency, calendar }
 }
 
 /// Handles the content of a `[...]` tag.
@@ -488,10 +511,16 @@ fn bracket(p: &mut RawParts<'_>, content: &str) {
         return;
     }
     if let Some(body) = content.strip_prefix('$') {
-        let sym = body.split('-').next().unwrap_or("");
+        let mut parts = body.splitn(2, '-');
+        let sym = parts.next().unwrap_or("");
         if !sym.is_empty() {
             *p.currency = true;
             push_lit(p.toks, sym);
+        }
+        if let Some(locale) = parts.next()
+            && let Some(cal) = parse_thai_locale(locale)
+        {
+            *p.calendar = cal;
         }
         return;
     }
@@ -512,6 +541,29 @@ fn bracket(p: &mut RawParts<'_>, content: &str) {
 
 fn date_part(t: &Tok) -> Option<DatePart> {
     if let Tok::Date(d) = t { Some(*d) } else { None }
+}
+
+/// Recognizes Excel Thai locale & Buddhist calendar tags after `-` in `[$-...]`, such as
+/// `[$-th-TH]`, `[$-th-TH,1041]`, `[$-41E]`, `[$-041E]`, `[$-107041E]`, and `[$-D07041E]`.
+fn parse_thai_locale(locale: &str) -> Option<Calendar> {
+    let lc = locale.trim().to_ascii_lowercase();
+    if lc.is_empty() {
+        return None;
+    }
+    if lc == "th" || lc == "th-th" {
+        return Some(Calendar::ThaiGregorian);
+    }
+    if lc.starts_with("th-th,") || lc.starts_with("th-th-x-buddhist") || lc.starts_with("th-th-u-ca-buddhist") {
+        return Some(Calendar::ThaiBuddhist);
+    }
+    if let Ok(code) = u32::from_str_radix(&lc, 16)
+        && (code & 0xFFFF) == 0x041E
+    {
+        let cal_id = (code >> 16) & 0xFF;
+        // Calendar ID 0x07 is Thai Buddhist in MS-LCID (e.g. 107041E, D07041E).
+        return Some(if cal_id == 0x07 { Calendar::ThaiBuddhist } else { Calendar::ThaiGregorian });
+    }
+    None
 }
 
 fn analyze(raw: Raw) -> Section {
