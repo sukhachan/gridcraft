@@ -5,7 +5,9 @@
 //! The reference set is every key any catalog translates. A catalog is a source file with a
 //! `fn translate`; its keys are the string literals that start a match arm (`"key" => …`) or open a
 //! table row (`("key", …)`). With the `engine` feature it also lists function help rows keyed by
-//! English the function catalog no longer has: those show the English help.
+//! English the function catalog no longer has: those show the English help. It also inventories
+//! the per-argument help of the Function Arguments dialog (`params::described`), whose English
+//! sentences are translation keys of the interface catalogs, and counts what each catalog lacks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -40,6 +42,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
     print!("{}", render(&catalogs));
     print!("{}", function_help(&help));
+    print!("{}", argument_help(&catalogs));
     Ok(())
 }
 
@@ -81,6 +84,38 @@ fn function_help(help: &BTreeMap<String, BTreeSet<String>>) -> String {
     out
 }
 
+/// The English per-argument help sentences of the Function Arguments dialog, each a key that
+/// `Language::tr` looks up in the interface catalogs, whether or not any catalog has a row for it.
+#[cfg(feature = "engine")]
+pub fn argument_help_keys() -> BTreeSet<String> {
+    use gridcraft_engine::functions::params;
+    params::described().filter_map(|(function, param)| params::describe(function, param)).map(str::to_owned).collect()
+}
+
+#[cfg(not(feature = "engine"))]
+pub fn argument_help_keys() -> BTreeSet<String> {
+    BTreeSet::new()
+}
+
+/// Per language: how many per-argument help sentences it has no row for (they show in English).
+fn argument_help(catalogs: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let keys = argument_help_keys();
+    if keys.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "  function argument help: {} English keys from crates/functions/src/params.rs, translated through the interface catalogs\n",
+        keys.len()
+    );
+    for (language, have) in catalogs {
+        let _ = writeln!(out, "    {language}: {} missing", keys.iter().filter(|key| !have.contains(key.as_str())).count());
+    }
+    for key in &keys {
+        let _ = writeln!(out, "      {key:?}");
+    }
+    out
+}
+
 #[cfg(not(feature = "engine"))]
 fn function_help(_: &BTreeMap<String, BTreeSet<String>>) -> String {
     String::new()
@@ -116,6 +151,55 @@ pub fn catalog_keys(source: &str) -> BTreeSet<String> {
     keys
 }
 
+/// The character a `\u{...}` escape stands for, if it names a valid code point.
+fn unicode_escape(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>) -> Option<char> {
+    let mut hex = String::new();
+    for (_, c) in chars.by_ref() {
+        match c {
+            '}' => break,
+            '{' => {}
+            c => hex.push(c),
+        }
+    }
+    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+}
+
+/// The value of a string literal whose opening quote was just read, and the byte offset past
+/// its closing quote (`len`, the source's length, when it is never closed).
+fn string_literal(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>, len: usize) -> (String, usize) {
+    let mut value = String::new();
+    let mut end = len;
+    while let Some((j, c)) = chars.next() {
+        match c {
+            '"' => {
+                end = j + 1;
+                break;
+            }
+            '\\' => match chars.next().map(|(_, c)| c) {
+                Some('n') => value.push('\n'),
+                Some('t') => value.push('\t'),
+                Some('r') => value.push('\r'),
+                Some('0') => value.push('\0'),
+                Some(c @ ('\\' | '"' | '\'')) => value.push(c),
+                Some('u') => {
+                    if let Some(c) = unicode_escape(chars) {
+                        value.push(c);
+                    }
+                }
+                // A line continuation skips the newline and the next line's indentation.
+                Some('\n') => {
+                    while chars.peek().is_some_and(|(_, c)| c.is_whitespace()) {
+                        chars.next();
+                    }
+                }
+                _ => {}
+            },
+            c => value.push(c),
+        }
+    }
+    (value, end)
+}
+
 /// Every string literal outside `//` comments: its decoded value, and the byte range from its
 /// opening quote to just past its closing one.
 fn literals(source: &str) -> Vec<(String, usize, usize)> {
@@ -133,44 +217,7 @@ fn literals(source: &str) -> Vec<(String, usize, usize)> {
         if c != '"' {
             continue;
         }
-        let mut value = String::new();
-        let mut end = source.len();
-        while let Some((j, c)) = chars.next() {
-            match c {
-                '"' => {
-                    end = j + 1;
-                    break;
-                }
-                '\\' => match chars.next().map(|(_, c)| c) {
-                    Some('n') => value.push('\n'),
-                    Some('t') => value.push('\t'),
-                    Some('r') => value.push('\r'),
-                    Some('0') => value.push('\0'),
-                    Some(c @ ('\\' | '"' | '\'')) => value.push(c),
-                    Some('u') => {
-                        let mut hex = String::new();
-                        for (_, c) in chars.by_ref() {
-                            match c {
-                                '}' => break,
-                                '{' => {}
-                                c => hex.push(c),
-                            }
-                        }
-                        if let Some(c) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                            value.push(c);
-                        }
-                    }
-                    // A line continuation skips the newline and the next line's indentation.
-                    Some('\n') => {
-                        while chars.peek().is_some_and(|(_, c)| c.is_whitespace()) {
-                            chars.next();
-                        }
-                    }
-                    _ => {}
-                },
-                c => value.push(c),
-            }
-        }
+        let (value, end) = string_literal(&mut chars, source.len());
         out.push((value, i, end));
     }
     out
@@ -179,6 +226,25 @@ fn literals(source: &str) -> Vec<(String, usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn the_argument_help_is_inventoried_without_any_catalog_row() {
+        let sum = gridcraft_engine::functions::params::describe("SUM", "number").unwrap();
+        assert!(argument_help_keys().contains(sum));
+        let report = argument_help(&BTreeMap::from([("de".to_owned(), BTreeSet::new()), ("es".to_owned(), BTreeSet::from([sum.to_owned()]))]));
+        let n = argument_help_keys().len();
+        assert!(report.contains(&format!("{n} English keys")));
+        assert!(report.contains(&format!("de: {n} missing")));
+        assert!(report.contains(&format!("es: {} missing", n - 1)));
+        assert!(report.contains(&format!("{sum:?}")));
+        let keys: Vec<String> = argument_help_keys().into_iter().collect();
+        assert!(keys.len() > LIST_CAP);
+        let last = keys.last().unwrap();
+        assert!(report.contains(&format!("{last:?}")));
+        assert!(keys.iter().all(|key| report.contains(&format!("{key:?}"))));
+        assert!(!report.contains("more"));
+    }
 
     #[test]
     fn reads_match_arms_and_table_rows_and_lists_what_each_catalog_lacks() {

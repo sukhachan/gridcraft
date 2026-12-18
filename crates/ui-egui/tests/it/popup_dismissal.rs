@@ -52,7 +52,9 @@ fn click(h: &mut Harness, pos: Pos2, button: PointerButton) {
     h.input_mut().events.push(Event::PointerMoved(pos));
     h.input_mut().events.push(Event::PointerButton { pos, button, pressed: true, modifiers: Modifiers::NONE });
     h.input_mut().events.push(Event::PointerButton { pos, button, pressed: false, modifiers: Modifiers::NONE });
-    h.run_steps(2);
+    // The runtime takes one press per frame: the release arrives in the next frame, and the frame
+    // after it shows what the click did.
+    h.run_steps(3);
 }
 
 fn open(h: &mut Harness, menu: Menu) {
@@ -106,7 +108,7 @@ fn filter_closes_when_clicking_another_table_or_sheet() {
         click(&mut h, outside, PointerButton::Primary);
         assert!(!is_open(&h, Menu::Filter), "filter stayed open after switching table/sheet");
         if sheet {
-            assert_eq!(h.state().session.active().unwrap().wb.active_sheet, 1);
+            assert_eq!(h.state().session.active().unwrap().wb.active_sheet(), 1);
         } else {
             assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "H2");
         }
