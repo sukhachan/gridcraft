@@ -124,6 +124,7 @@ too_many_arguments = "deny"
 wildcard_imports = "deny"
 dbg_macro = "warn"
 todo = "warn"
+type_complexity = "allow"
 
 [profile.dev.package."*"]
 opt-level = 2
