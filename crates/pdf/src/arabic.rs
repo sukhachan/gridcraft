@@ -79,13 +79,18 @@ impl Face {
         if !"العربية١٢٣".chars().all(|ch| font.charmap().map(ch).is_some()) {
             return Err(Error("The PDF font lacks Arabic glyphs".into()));
         }
-        let data = ShaperData::new(&font);
-        let instance = ShaperInstance::from_variations(&font, [("wght", if bold { 700.0 } else { 400.0 })]);
+        let hr_font = harfrust::FontRef::from_index(&bytes, 0).map_err(|e| Error(format!("Invalid Arabic PDF font: {e}")))?;
+        let data = ShaperData::new(&hr_font);
+        let instance = ShaperInstance::from_variations(&hr_font, [("wght", if bold { 700.0 } else { 400.0 })]);
         Ok(Self { bytes, data, instance, synthetic_bold: false })
     }
 
     fn font(&self) -> Result<FontRef<'_>, Error> {
         FontRef::from_index(&self.bytes, 0).map_err(|e| Error(format!("Invalid Arabic PDF font: {e}")))
+    }
+
+    fn harfrust_font(&self) -> Result<harfrust::FontRef<'_>, Error> {
+        harfrust::FontRef::from_index(&self.bytes, 0).map_err(|e| Error(format!("Invalid Arabic PDF font: {e}")))
     }
 }
 
@@ -231,7 +236,8 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
     let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
     let face = loaded_face(font)?;
     let raw = face.font()?;
-    let shaper = face.data.shaper(&raw).instance(Some(&face.instance)).build();
+    let hr_raw = face.harfrust_font()?;
+    let shaper = face.data.shaper(&hr_raw).instance(Some(&face.instance)).build();
     let units = shaper.units_per_em();
     if units <= 0 {
         return Err(Error("Arabic PDF font has invalid units per em".into()));

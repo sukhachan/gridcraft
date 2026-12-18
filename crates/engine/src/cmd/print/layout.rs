@@ -1,6 +1,6 @@
 use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
-use super::text::{PAD_PX, empty_for_overflow, font_for};
+use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
 use super::{
     Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
     Visibility, Workbook, bad, bool_param, split_sheet, str_param,
@@ -75,6 +75,15 @@ pub struct PrintOptions {
     /// Areas of the active sheet to print instead of its print area, in order (Print Selection).
     pub ranges: Vec<RangeRef>,
     pub fit_to_page: Option<bool>,
+    /// One physical paper size for this print job, without editing any worksheet's Page Setup.
+    pub paper_override: Option<PaperOverride>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PaperOverride {
+    pub name: String,
+    pub width: f32,
+    pub height: f32,
 }
 
 impl PrintOptions {
@@ -90,7 +99,18 @@ impl PrintOptions {
                 ranges.push(RangeRef::parse(split_sheet(part.trim()).1.trim()).ok_or_else(|| bad(cmd, format!("not a range: `{r}`")))?);
             }
         }
-        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage") })
+        let paper_override = p
+            .get("paperOverride")
+            .map(|paper| {
+                let size = |key| paper.get(key).and_then(Json::as_f64).filter(|value| (36.0..=14_400.0).contains(value)).map(|v| v as f32);
+                let name = paper.get("name").and_then(Json::as_str).filter(|name| !name.trim().is_empty());
+                match (name, size("width"), size("height")) {
+                    (Some(name), Some(width), Some(height)) => Ok(PaperOverride { name: name.into(), width, height }),
+                    _ => Err(bad(cmd, "`paperOverride` needs a name and a width and height from 36 to 14400 points")),
+                }
+            })
+            .transpose()?;
+        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage"), paper_override })
     }
 }
 
@@ -114,12 +134,15 @@ fn split_areas(r: &str) -> Vec<&str> {
 }
 
 /// The range a sheet prints: its print area, else the used range grown to cover drawing
-/// objects. `None` when there is nothing to print.
+/// objects that print. `None` when there is nothing to print.
 pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
     let mut r = sh.used_range();
+    if sh.print.draft {
+        return r;
+    }
     let mut grow = |a: &Anchor| {
         let x = sh.col_left(a.cell.col) + a.dx as f64;
         let y = sh.row_top(a.cell.row) + a.dy as f64;
@@ -169,7 +192,11 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
         {
             continue;
         }
-        let text = crate::display::value_text_as(wb, &v, st.num_fmt.as_str()).replace(['\n', '\r'], " ");
+        let text = cell_print_text_override(wb, sh, c, &v).unwrap_or_else(|| crate::display::value_text_as(wb, &v, st.num_fmt.as_str()));
+        if text.is_empty() {
+            continue;
+        }
+        let text = text.replace(['\n', '\r'], " ");
         let tw = gridcraft_pdf::text_width(font_for(st), st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
         let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col);
         let general_centered = a.h == HAlign::General && matches!(v, Value::Bool(_) | Value::Error(_));
@@ -249,8 +276,13 @@ fn title_span(t: Option<(u32, u32)>, max: u32) -> Option<(u32, u32)> {
 /// Paginates one sheet.
 pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_override: Option<RangeRef>) -> Option<SheetLayout> {
     let sh = wb.sheet(si)?;
-    let st = sh.print.clone();
-    let (mut pw, mut ph) = paper_size(&st.paper);
+    let mut st = sh.print.clone();
+    let (mut pw, mut ph) = if let Some(paper) = &opts.paper_override {
+        st.paper.clone_from(&paper.name);
+        (paper.width.min(paper.height), paper.width.max(paper.height))
+    } else {
+        paper_size(&st.paper)
+    };
     if st.orientation == Orientation::Landscape {
         std::mem::swap(&mut pw, &mut ph);
     }

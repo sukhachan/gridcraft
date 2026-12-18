@@ -4,13 +4,15 @@ type PickSave = Box<dyn Fn(&str) -> Option<String>>;
 type OpenUrl = Box<dyn Fn(&str)>;
 type CopyHtml = Box<dyn FnMut(&str, &str) -> Result<(), String>>;
 type Download = Box<dyn Fn(&str, &[u8])>;
-type PrintPdf = Box<dyn Fn(&[u8])>;
+type PrintPdf = Box<dyn Fn(&[u8]) -> Result<(), String>>;
 
 /// Host services the platform shell provides (file pickers, opening URLs).
 #[derive(Default)]
 pub struct Services {
     /// Desktop: discover configured printers on a worker.
     pub printers: Option<printing::Discover>,
+    /// Desktop: discover the selected queue's physical paper dimensions on a worker.
+    pub printer_papers: Option<printing::DiscoverPapers>,
     /// Desktop: submit the PDF with the chosen settings on a worker.
     pub print_native: Option<printing::Submit>,
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
@@ -37,6 +39,8 @@ pub struct Services {
     pub paste_image: Option<Box<dyn FnMut() -> Option<image::RgbaImage>>>,
     /// Web: deliver a file to the user (name, bytes).
     pub download: Option<Download>,
+    /// Hosted web: deliver a workbook from an explicit Save As. Otherwise use `download`.
+    pub host_save_as: Option<Download>,
     /// Web: start an asynchronous file pick; the bytes arrive later in `inbox`.
     pub open_async: Option<Box<dyn Fn()>>,
     /// Files delivered asynchronously (name, bytes), opened on the next frame.
